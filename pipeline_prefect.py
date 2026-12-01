@@ -117,6 +117,18 @@ def predire(model, X, n=10):
     return res.head(n)
 
 
+# ---------------- TASK : API ----------------
+@task(name="Lancer l'API (FastAPI)")
+def lancer_api(
+    host="0.0.0.0",  # nosec B104
+    port=8000,
+):
+    """Démarre l'API FastAPI (app.py) avec uvicorn ; reste actif jusqu'à Ctrl+C."""
+    get_run_logger().info(f"API disponible sur http://127.0.0.1:{port}/docs")
+    cmd = [sys.executable, "-m", "uvicorn", "app:app", "--host", host, "--port", str(port)]
+    subprocess.run(cmd, check=True)  # nosec B603
+
+
 # ---------------- FLOWS ----------------
 @flow(name="install")
 def install_flow():
@@ -159,6 +171,11 @@ def predict_flow(data="diabetic_data.csv", model_name="xgb", model_path=None, n=
     return res
 
 
+@flow(name="api")
+def api_flow():
+    lancer_api()
+
+
 @flow(name="all")
 def all_flow(
     data="diabetic_data.csv",
@@ -187,6 +204,7 @@ FLOWS = {
     "entrainement": train_flow,
     "evaluate": evaluate_flow,
     "predict": predict_flow,
+    "api": api_flow,
     "all": all_flow,
 }
 
@@ -198,7 +216,7 @@ if __name__ == "__main__":
     parser.add_argument("--repo-url", default=None, help="URL git (flow all uniquement)")
     args = parser.parse_args()
 
-    if args.flow in ("install", "code"):
+    if args.flow in ("install", "code", "api"):
         FLOWS[args.flow]()
     elif args.flow == "all":
         all_flow(data=args.data, model_name=args.model, repo_url=args.repo_url)

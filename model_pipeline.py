@@ -347,3 +347,47 @@ def profile_untreated(path):
     moyennes = df.groupby(groupe)[["age", "time_in_hospital", "num_medications", "number_diagnoses"]].mean().T.round(2)
     a1c = (pd.crosstab(df["A1Cresult"], groupe, normalize="columns") * 100).round(1)
     return moyennes, a1c
+
+
+# ----------------------------------------------------------------------
+# 6. Prédiction sur une nouvelle observation (utilisée par l'API)
+# ----------------------------------------------------------------------
+def predict(model, columns, features):
+    """Prédit pour un patient à partir de ses caractéristiques brutes.
+
+    Args:
+        model: modèle entraîné.
+        columns (list): colonnes de X_train (issues de load_model).
+        features (dict): caractéristiques brutes d'un patient.
+
+    Returns:
+        dict: prediction (1 = traité / Yes, 0 = non traité / No) et probabilité.
+    """
+    df = pd.DataFrame([features])
+
+    # même prétraitement qu'à l'entraînement
+    if df["age"].dtype == object:
+        df["age"] = df["age"].str.extract(r"\[(\d+)-")[0].astype(int) + 5
+    df["race"] = df["race"].fillna("Inconnu")
+    for c in ["max_glu_serum", "A1Cresult"]:
+        df[c] = df[c].replace("None", "Non mesure").fillna("Non mesure")
+    for c in COLONNES_CATEGORIELLES_ID:
+        df[c] = df[c].astype(str)
+
+    # sans drop_first : avec une seule ligne, drop_first supprimerait tout
+    X = align_columns(pd.get_dummies(df), columns)
+    pred = int(model.predict(X)[0])
+    proba = float(model.predict_proba(X)[0, 1])
+
+    if pred == 1:
+        message = "Cette personne est sous traitement antidiabétique."
+    else:
+        message = "Cette personne n'est pas sous traitement antidiabétique."
+    if 0.4 <= proba <= 0.6:
+        message += " (résultat incertain, probabilité proche de 50 %)"
+
+    return {
+        "prediction": pred,
+        "probability_yes": round(proba, 4),
+        "message": message,
+    }
