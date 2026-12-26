@@ -11,9 +11,16 @@ Fonctions principales :
     load_model()     : charger un modèle sauvegardé
 """
 
+import os
+import re
+import unicodedata
+
 import joblib
 import matplotlib.pyplot as plt
+import mlflow
+import mlflow.sklearn
 import pandas as pd
+import requests
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
@@ -391,3 +398,68 @@ def predict(model, columns, features):
         "probability_yes": round(proba, 4),
         "message": message,
     }
+
+
+# ----------------------------------------------------------------------
+# 7. Suivi des expériences avec MLflow
+# ----------------------------------------------------------------------
+MLFLOW_TRACKING_URI = os.environ.get("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+MLFLOW_EXPERIMENT = "diabetes-treatment"
+
+
+def setup_mlflow(tracking_uri=MLFLOW_TRACKING_URI, experiment=MLFLOW_EXPERIMENT):
+    """Configure MLflow : adresse de l'interface et nom de l'expérience.
+
+    Raises:
+        RuntimeError: si l'interface MLflow n'est pas démarrée.
+    """
+    try:
+        requests.get(f"{tracking_uri}/health", timeout=3)
+    except requests.RequestException as e:
+        raise RuntimeError(
+            f"Interface MLflow injoignable sur {tracking_uri}. " "Lance : mlflow ui --host 0.0.0.0 --port 5000 &"
+        ) from e
+    mlflow.set_tracking_uri(tracking_uri)
+    mlflow.set_experiment(experiment)
+
+
+def _clean_metric_name(name):
+    """Rend un nom de métrique compatible MLflow (sans accents, espaces ni parenthèses)."""
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "_", ascii_name.lower()).strip("_")
+
+
+def _simple_params(model):
+    """Hyperparamètres du modèle sous forme de valeurs simples (loggables)."""
+    params = model.get_params()
+    return {k: v for k, v in params.items() if v is not None and isinstance(v, (str, int, float, bool))}
+
+
+def log_run_mlflow(model, model_name, metrics, X_train):
+    """Enregistre un run MLflow : paramètres, métriques et modèle.
+
+    Args:
+        model: modèle entraîné.
+        model_name (str): 'logreg', 'rf' ou 'xgb'.
+        metrics (dict): résultat de evaluate_model.
+        X_train (pd.DataFrame): données d'entraînement (taille et nombre de variables).
+
+    Returns:
+        str: identifiant du run MLflow.
+    """
+    setup_mlflow()
+    with mlflow.start_run(run_name=model_name) as run:
+        # 1) paramètres
+        mlflow.log_param("model_name", model_name)
+        mlflow.log_param("n_train", len(X_train))
+        mlflow.log_param("n_features", X_train.shape[1])
+        mlflow.log_params(_simple_params(model))
+        # 2) métriques
+        for nom, valeur in metrics.items():
+            mlflow.log_metric(_clean_metric_name(nom), float(valeur))
+        # 3) modèle (le paramètre s'appelle "name" dans les versions récentes de MLflow)
+        try:
+            mlflow.sklearn.log_model(model, name="model")
+        except TypeError:
+            mlflow.sklearn.log_model(model, artifact_path="model")
+        return run.info.run_id

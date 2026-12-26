@@ -1,0 +1,27 @@
+services:
+  mlflow:
+    build: ./mlflow_server
+    image: eyaandolsi/eya_andolsi_dasi9_mlops_mlflow:latest
+    container_name: mlflow_server
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./mlflow_data:/mlflow
+
+  api:
+    build: .
+    image: eyaandolsi/eya_andolsi_dasi9_mlops:latest
+    container_name: api_container
+    ports:
+      - "8000:8000"
+
+  ui:
+    build: ./ui
+    image: eyaandolsi/eya_andolsi_dasi9_mlops_ui:latest
+    container_name: ui_container
+    ports:
+      - "8501:8501"
+    environment:
+      - API_URL=http://api:8000
+    depends_on:
+      - api

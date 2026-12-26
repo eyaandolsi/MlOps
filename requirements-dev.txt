@@ -1,0 +1,13 @@
+pandas
+scikit-learn
+xgboost
+joblib
+matplotlib
+prefect
+black
+flake8
+bandit
+pytest
+fastapi==0.150.0
+uvicorn==0.54.0
+mlflow==3.18.0

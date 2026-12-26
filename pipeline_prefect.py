@@ -13,6 +13,7 @@ from model_pipeline import (
     align_columns,
     evaluate_model,
     load_model,
+    log_run_mlflow,
     prepare_data,
     save_model,
     train_model,
@@ -20,6 +21,12 @@ from model_pipeline import (
 
 FICHIERS = ["model_pipeline.py", "main.py", "pipeline_prefect.py"]
 LIGNE_MAX = "120"
+
+# Configuration Docker (partie CD)
+DOCKER_USER = "eyaandolsi"
+IMAGE_NAME = "eya_andolsi_dasi9_mlops"
+FULL_IMAGE = f"{DOCKER_USER}/{IMAGE_NAME}:latest"
+CONTAINER_NAME = "api_container"
 
 
 def executer(cmd):
@@ -129,6 +136,36 @@ def lancer_api(
     subprocess.run(cmd, check=True)  # nosec B603
 
 
+@task(name="Suivi MLflow")
+def suivre_mlflow(model, model_name, resultats, X_train):
+    run_id = log_run_mlflow(model, model_name, resultats, X_train)
+    get_run_logger().info(f"Run MLflow enregistré : {run_id}")
+    return run_id
+
+
+# ---------------- TASKS : Docker (CD) ----------------
+@task(name="Docker : build de l'image")
+def docker_build():
+    executer(["docker", "build", "-t", IMAGE_NAME, "."])
+
+
+@task(name="Docker : tag de l'image")
+def docker_tag():
+    executer(["docker", "tag", IMAGE_NAME, FULL_IMAGE])
+
+
+@task(name="Docker : push sur Docker Hub", retries=2, retry_delay_seconds=10)
+def docker_push():
+    executer(["docker", "push", FULL_IMAGE])
+
+
+@task(name="Docker : lancer le conteneur")
+def docker_run(port=8000):
+    # supprime un ancien conteneur du même nom (sans échouer s'il n'existe pas)
+    subprocess.run(["docker", "rm", "-f", CONTAINER_NAME], capture_output=True)  # nosec B603 B607
+    executer(["docker", "run", "-d", "--name", CONTAINER_NAME, "-p", f"{port}:8000", IMAGE_NAME])
+
+
 # ---------------- FLOWS ----------------
 @flow(name="install")
 def install_flow():
@@ -149,6 +186,8 @@ def train_flow(data="diabetic_data.csv", model_name="xgb", model_path=None):
     X_train, X_test, y_train, y_test = preparer_donnees(data)
     model = entrainer_modele(X_train, y_train, model_name)
     sauvegarder_modele(model, model_path, X_train.columns)
+    resultats = evaluer_modele(model, X_test, y_test)
+    suivre_mlflow(model, model_name, resultats, X_train)
 
 
 @flow(name="evaluate")
@@ -176,6 +215,17 @@ def api_flow():
     lancer_api()
 
 
+@flow(name="cd")
+def cd_flow(push=True, run=True):
+    """Partie CD : build, tag, push sur Docker Hub, puis lancement du conteneur."""
+    docker_build()
+    docker_tag()
+    if push:
+        docker_push()
+    if run:
+        docker_run()
+
+
 @flow(name="all")
 def all_flow(
     data="diabetic_data.csv",
@@ -193,7 +243,9 @@ def all_flow(
     X_train, X_test, y_train, y_test = preparer_donnees(data)
     model = entrainer_modele(X_train, y_train, model_name)
     sauvegarder_modele(model, model_path, X_train.columns)
-    return evaluer_modele(model, X_test, y_test)
+    resultats = evaluer_modele(model, X_test, y_test)
+    suivre_mlflow(model, model_name, resultats, X_train)
+    return resultats
 
 
 # ---------------- CLI ----------------
@@ -205,6 +257,7 @@ FLOWS = {
     "evaluate": evaluate_flow,
     "predict": predict_flow,
     "api": api_flow,
+    "cd": cd_flow,
     "all": all_flow,
 }
 
@@ -216,7 +269,7 @@ if __name__ == "__main__":
     parser.add_argument("--repo-url", default=None, help="URL git (flow all uniquement)")
     args = parser.parse_args()
 
-    if args.flow in ("install", "code", "api"):
+    if args.flow in ("install", "code", "api", "cd"):
         FLOWS[args.flow]()
     elif args.flow == "all":
         all_flow(data=args.data, model_name=args.model, repo_url=args.repo_url)
